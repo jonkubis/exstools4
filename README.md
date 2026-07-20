@@ -48,3 +48,30 @@ regardless of the value you patch in. Either way the practical limit is your CPU
 ```bash
 python3 consolidate.py "Instrument.exs" ./out_dir --codec lpcm   # lpcm (default) | alac | aac
 ```
+
+`lpcm` matches Logic's interactive "Save with Audio → Consolidated" byte layout; `alac` is
+lossless (frame-exact, 0 priming); `aac` is lossy but stays frame-accurate because CoreAudio
+trims the encoder priming via the CAF `pakt` chunk.
+
+### AAC bitrate modes
+
+```bash
+# true VBR at quality 64 -- what Logic's "VBR 64" consolidation produces
+python3 consolidate.py "Instrument.exs" ./out --codec aac --aac-mode vbr --aac-quality 64
+
+# constant / average / constrained-variable, driven by a total bitrate
+python3 consolidate.py "Instrument.exs" ./out --codec aac --aac-mode cbr --aac-bitrate 256000
+python3 consolidate.py "Instrument.exs" ./out --codec aac --aac-mode abr --aac-bitrate 256000
+python3 consolidate.py "Instrument.exs" ./out --codec aac --aac-mode vbr_constrained --aac-bitrate 256000
+```
+
+- `--aac-mode` — `cbr`, `abr`, `vbr_constrained`, or `vbr`. Omit it for afconvert's own
+  default (ABR ≈128 kbit/s on stereo).
+- `--aac-bitrate` — bits/sec **total across channels** (256000 ≈ 128k per channel on stereo).
+  Used by `cbr` / `abr` / `vbr_constrained`.
+- `--aac-quality` — 0–127, only for `--aac-mode vbr` (default 64).
+
+**Safety:** at too low a bitrate or quality, CoreAudio silently resamples (e.g. 44100 → 32000 Hz),
+which would invalidate every zone's frame offset. That is detected after encoding and refused
+with an explanatory error rather than written out, so a consolidated instrument can never be
+silently corrupted — raise the bitrate/quality, or use `alac`/`lpcm`.
