@@ -113,11 +113,43 @@ def _size_field(data, raw_type):
     return struct.pack('<I', sz)
 
 
+# The instrument chunk's body (after its 84-byte block header) carries the number of
+# zone, group and sample chunks and the number of param chunks (0 or 1), as u32 LE at
+# body+4, +8, +12 and +16. Logic writes the real counts in every file it saves.
+_COUNTS_OFFSET = 84 + 4
+
+
+def _sync_counts(buf, counts):
+    """Bring an existing instrument chunk's counts in step with what is being written.
+
+    Many converted libraries carry all-zero counts, and Logic loads them fine; such a
+    file keeps that convention, so an unedited one still round-trips byte-identical.
+    Otherwise the counts are rewritten, which is a no-op for an unedited file and keeps
+    them correct after zones, groups or samples have been added or removed."""
+    if len(buf) < _COUNTS_OFFSET + 16:
+        return
+    if struct.unpack_from('<III', buf, _COUNTS_OFFSET) == (0, 0, 0):
+        return
+    struct.pack_into('<IIII', buf, _COUNTS_OFFSET, *counts)
+
+
 def write_exsfile(instrument,outfile,original_zone_data=False,original_group_data=False,original_sample_data=False,original_param_data=False,relink_only=True):
     # Modern Sampler saves set the 0x40 high bit on every block's type byte and
     # append a type-0x0A NSKeyedArchiver editor-state block; preserve both when the
     # instrument came from such a file (is_modern). Fresh exports stay legacy (tf=0).
     tf = 0x40 if getattr(instrument, 'is_modern', False) else 0x00
+
+    # Some (older/simpler) EXS24 instruments carry NO type-4 param chunk and rely on
+    # engine defaults; honour that -- emit a param block only when there's data to
+    # write (faithful: no param chunk in -> none out; avoids len(None) on passthrough).
+    # Decided up front because the instrument chunk records how many param chunks follow.
+    if original_param_data:
+        param_data = instrument.param_data
+    else:
+        param_data = exsclasses.export_params(instrument.params) if instrument.params else None
+    counts = (len(instrument.zones), len(instrument.groups), len(instrument.samples),
+              1 if param_data is not None else 0)
+
     with open(outfile,'wb') as exsout:
         oc = getattr(instrument, 'original_chunk', None)
         if oc and oc[0] == 0x01:   # little-endian source only (writer emits LE; never splice BE bytes)
@@ -133,12 +165,15 @@ def write_exsfile(instrument,outfile,original_zone_data=False,original_group_dat
             auto_name = os.path.split(instrument.pathname)[1] if instrument.pathname else None
             if instrument.name not in (orig_name, auto_name):
                 buf[20:84] = instrument.name.encode('latin-1')[:64].ljust(64, b'\x00')
+            _sync_counts(buf, counts)
             exsout.write(bytes(buf))
         else:
             # Constructed instrument (no source chunk): reconstruct a minimal header.
             exsout.write(b'\x01\x01\x00' + bytes([0x00 | tf]) + b'\x58\x00\x00\x00\x00\x00\x00\x00')  # instrument chunk header
             exsout.write(b'\x40\x00\x00\x00TBOS')  # subheader
-            exsout.write(instrument.name.encode('latin-1').ljust(152,b'\x00'))
+            body = bytearray(0x58)
+            struct.pack_into('<IIII', body, 4, *counts)
+            exsout.write(instrument.name.encode('latin-1')[:64].ljust(64, b'\x00') + bytes(body))
 
         if len(instrument.zones) > 0:
             for z in instrument.zones:
@@ -176,19 +211,11 @@ def write_exsfile(instrument,outfile,original_zone_data=False,original_group_dat
                 exsout.write(_size_field(data, st))
                 exsout.write(data)
 
-        # Some (older/simpler) EXS24 instruments carry NO type-4 param chunk and rely on
-        # engine defaults; honour that -- emit a param block only when there's data to
-        # write (faithful: no param chunk in -> none out; avoids len(None) on passthrough).
-        if original_param_data:
-            data = instrument.param_data
-        else:
-            data = exsclasses.export_params(instrument.params) if instrument.params else None
-
-        if data is not None:
+        if param_data is not None:
             pt = getattr(instrument, 'param_raw_type', None)
             exsout.write(b'\x01\x01\x00' + bytes([pt if pt is not None else (0x04 | tf)]))  # param header (low type 4)
-            exsout.write(_size_field(data, pt))
-            exsout.write(data)
+            exsout.write(_size_field(param_data, pt))
+            exsout.write(param_data)
 
         # Round-trip the modern editor-state archive (type 0x0A) and any other
         # auxiliary blocks verbatim. Empty for fresh exports.
