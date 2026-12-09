@@ -11,6 +11,7 @@ Python code for reading, writing, and exporting Logic Pro **Sampler / EXS24** (`
 - `consolidate.py` — replicate Logic's **Save with Audio → Consolidated** (a single monolithic `.caf`
   holding every sample, with the instrument's zones re-pointed at frame offsets). LPCM, ALAC, or AAC.
 - `set_polyphony.py` — set an instrument's polyphony (max voices), including values above the UI cap.
+- `quicksampler.py` — convert Logic **Quick Sampler** presets (`.pst`) into Sampler instruments.
 - `samplesearch.py`, `samplepackmenu.py`, `akais9xx.py` — sample relinking, packing, and Akai import helpers.
 
 ## Set polyphony (max voices)
@@ -75,3 +76,28 @@ python3 consolidate.py "Instrument.exs" ./out --codec aac --aac-mode vbr_constra
 which would invalidate every zone's frame offset. That is detected after encoding and refused
 with an explanatory error rather than written out, so a consolidated instrument can never be
 silently corrupted — raise the bitrate/quality, or use `alac`/`lpcm`.
+
+## Convert Quick Sampler presets
+
+```bash
+# every factory preset, keeping the folder structure
+python3 quicksampler.py "/Library/Application Support/Logic/Plug-In Settings/Quick Sampler" ./out
+
+# a single preset (your own are in ~/Music/Audio Music Apps/Plug-In Settings/Quick Sampler)
+python3 quicksampler.py "My Preset.pst" ./out
+```
+
+A Quick Sampler preset already holds a complete Sampler instrument (Quick Sampler is a front end
+over the same engine), so nothing has to be translated. The converter keeps everything that can
+sound exactly as stored, and drops what Quick Sampler stores but never plays:
+
+- the modes you aren't using (every mode is stored side by side; only the selected one is un-muted),
+- the History of previously loaded samples,
+- disabled slices (velocity range 0–0).
+
+The parameter block is copied byte-for-byte, so Quick Sampler's fixed modulation routings and its
+polyphony carry over (many presets are deliberately mono). The instrument plays the same audio file
+Quick Sampler uses; no audio is copied. Presets with no sample loaded are skipped, and
+`--keep-all-modes` writes every mode and History sample as stored.
+
+`tests/quicksampler_check.py` converts every preset it finds and checks each result against its source.
