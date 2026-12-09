@@ -60,7 +60,7 @@ class EXSZone():
     options:        int = 0
     KeyNote:       int = 60
     TuneFine:       int = 0
-    Pan:            int = 0
+    Pan:            int = 0  # -100..100, linear balance (+-100 = hard; Logic clamps there)
     Volume:   int = 0
     VolScale:    int = 0
     FirstNote:      int = 0
@@ -72,7 +72,7 @@ class EXSZone():
     loopoptions:    int = 0 #default
     SustainLoopStart:      int = 0
     SustainLoopEnd:        int = None
-    SustainLoopXFade:  int = 0
+    SustainLoopXFade:  int = 0   # loop crossfade in MILLISECONDS (NOT frames, unlike SustainLoopStart/End)
     SustainLoopDeTune:       int = 0
     SustainLoop:     bool = False
     SustainLoopXFadeEQPwr: bool = False
@@ -341,7 +341,7 @@ class EXSGroup():
     Name:                   str = None
     id:                     int = None # set by parse function
     Volume:                 int = 0
-    Pan:                    int = 0
+    Pan:                    int = 0  # -100..100, linear balance like the zone pan
     Voices:              int = 0 # 'Max'
     options:                int = 1
     mute:                   bool = False
@@ -349,17 +349,39 @@ class EXSGroup():
     fixedsampleselect:      bool = False #https://www.logicprohelp.com/forums/topic/99786-whats-the-fss-on-exs24-edit-solved/
     # Engine flags packed in the same `options` byte (confirmed bit positions):
     IgnorePitchWheelAndBend: bool = False  # options bit 1 (0x02)
-    DecayIsDbLinear:         bool = False  # options bit 2 (0x04)
+    # options bit 2 (0x04). Logic's own name for it is `decayIsDbLinear`, but the engine reads it the OTHER way round.
+    # It acts on Env 1 (amp) only:
+    #   CLEAR (the default; 15 347 of 16 172 groups in Apple's factory instruments): decay AND release dB-linear,
+    #     1 dB per step, 20 dB per stage time; a sustain above -20 dB is reached in exactly the decay time.
+    #   SET: the decay is sustain + f(t) * (1 - sustain) over the decay time, f = the Env 1 ATTACK curve run
+    #     backwards (Attack Curve All Env 0x5b + Env 1 Attack Curve 405 + modulation): LINEAR in gain at curve 0;
+    #     the release stays dB-linear but at 60 dB per release time (over 1.1 x the time).
+    #   Env 2..5 ignore it: linear segments over 1.1 x the decay / release time.
+    DecayIsDbLinear:         bool = False  # options bit 2 (0x04) -- see above: SET makes the Env 1 decay NOT dB-linear
     RoundRobinPerNoteOn:     bool = False  # options bit 5 (0x20)
     ExclusiveClass:              int = 0
     LowestVelocity:                 int = 0
     HighestVelocity:                 int = 127
     SampleSelectRandOffset: int = 0
     ReleaseTriggerDecayTime:     int = 0
-    VelocityXFade:     int = 0
+    # Release Trigger attack: Logic's triggerOnReleaseAttack, s32 at body 0x0C (legacy 88). Only 2 of Apple's 98
+    # release-trigger groups set it (Shaker 2 Performance: 279 / 550 next to a 1000 decay), so probably ms like
+    # the decay time -- the engine's use is not traced.
+    ReleaseTriggerAttackTime:    int = 0
+    # Crossfades, as Logic reads them:
+    #   widths: body 0x20 (velocity) / 0x23 (key) & 0x7F -- Logic ignores bit 7 (the *Bit7 fields keep it so an
+    #   export rewrites the byte as read). 0 = hard edge. (Until 2026-12-09 these read as byte - 128, so a plain
+    #   0 byte -- 6 303 of 16 172 factory groups -- showed -128, and Indian Shehnai Oboe's key width 100 showed -28.)
+    #   types: body 0x21 / 0x22 raw curve: 0 = dB (48 dB fade), 1 = linear gain, 2 = equal power
+    #   (24i / (10n + 14i), about -3 dB half way), anything else = no fade. Logic's UI shows raw + 1; it shows 0
+    #   for velocity when fixedsampleselect (options bit 7) is set -- the engine then skips the velocity fade --
+    #   and for key unless options bit 0 is set.
+    VelocityXFade:     int = 0     # 0..127
+    VelocityXFadeBit7: int = 0x80  # body 0x20 bit 7 (ignored by Logic)
     VelocityXFadeType: int = 0
     NoteXFadeType:      int = 0
-    NoteXFade:          int = 0
+    NoteXFade:          int = 0    # 0..127
+    NoteXFadeBit7:      int = 0x80  # body 0x23 bit 7 (ignored by Logic)
     SelByTempoLow:       int = 80
     SelByTempoHigh:      int = 140
     FilterCutOffOffset:           int = 0
@@ -459,10 +481,14 @@ def parse_group(data,id=None,endian='<'):
     # Release Trigger: Time -- a 32-bit engine field (legacy 92); the struct map reads
     # only its low 16 bits, so read the full width directly (upper bytes are 0 in practice).
     group.ReleaseTriggerDecayTime     = struct.unpack_from(endian + 'I', data, 92)[0]
-    group.VelocityXFade     = values[11]-128     # Velocity Range: XFade
-    group.VelocityXFadeType = values[12]  # Velocity Range: XFade Type
-    group.NoteXFadeType      = values[13]  # Key Range: XFade Type
-    group.NoteXFade          = values[14]-128 # Key Range: XFade
+    if len(group.data) >= 92:
+        group.ReleaseTriggerAttackTime = struct.unpack_from(endian + 'i', data, 88)[0]  # body 0x0C, in the 8x pad
+    group.VelocityXFade     = values[11] & 0x7F  # Velocity Range: XFade (Logic reads the low 7 bits)
+    group.VelocityXFadeBit7 = values[11] & 0x80
+    group.VelocityXFadeType = values[12]  # Velocity Range: XFade Type (raw; see EXSGroup)
+    group.NoteXFadeType      = values[13]  # Key Range: XFade Type (raw; see EXSGroup)
+    group.NoteXFade          = values[14] & 0x7F  # Key Range: XFade
+    group.NoteXFadeBit7      = values[14] & 0x80
     group.SelByTempoLow       = values[15]  # Enable By Tempo: Low
     group.SelByTempoHigh      = values[16]  # Enable By Tempo: High
     group.FilterCutOffOffset           = values[17]  # Filter Offsets: Cutoff
@@ -502,7 +528,7 @@ def parse_group(data,id=None,endian='<'):
     group.ReleaseTriggerDecay = {0: False, 64:  True}[group.options & 64]  # 0 = OFF, 1  = ON
     group.fixedsampleselect   = {0: False, 128: True}[group.options & 128]  # 0 = OFF, 1  = ON -- Vel Range XfadeType OFF == 1/ON
     group.IgnorePitchWheelAndBend = bool(group.options & 2)   # bit 1
-    group.DecayIsDbLinear         = bool(group.options & 4)   # bit 2
+    group.DecayIsDbLinear         = bool(group.options & 4)   # bit 2 (Logic's decayIsDbLinear; the engine reads it inverted, see EXSGroup)
     group.RoundRobinPerNoteOn     = bool(group.options & 32)  # bit 5
 
     #group enable by
@@ -547,19 +573,19 @@ def export_group(group):
             group.RoundRobinPerNoteOn,                  # bit 5
             group.mute,                                 # bit 4
             {0: False, 8:   True}[group.options & 8],   # bit 3 (pass through)
-            group.DecayIsDbLinear,                      # bit 2
+            group.DecayIsDbLinear,                      # bit 2 (decayIsDbLinear, see EXSGroup)
             group.IgnorePitchWheelAndBend,              # bit 1
-            {0: False, 1:   True}[group.options & 1]    # bit 0 (pass through)
+            {0: False, 1:   True}[group.options & 1]    # bit 0 (pass through; Logic: key crossfade type enabled)
         ]),
         group.ExclusiveClass,
         group.LowestVelocity,
         group.HighestVelocity,
         group.SampleSelectRandOffset,
         group.ReleaseTriggerDecayTime & 0xFFFF,   # low 16 bits here; full 32-bit written via pack_into below
-        group.VelocityXFade+128,
+        (group.VelocityXFade & 0x7F) | (group.VelocityXFadeBit7 & 0x80),
         group.VelocityXFadeType,
         group.NoteXFadeType,
-        group.NoteXFade+128,
+        (group.NoteXFade & 0x7F) | (group.NoteXFadeBit7 & 0x80),
         group.SelByTempoLow,
         group.SelByTempoHigh,
         group.FilterCutOffOffset,
@@ -610,6 +636,8 @@ def export_group(group):
     # Release-trigger decay time is 32-bit (legacy 92); write the full width.
     if len(out) >= 96:
         struct.pack_into('<I', out, 92, group.ReleaseTriggerDecayTime & 0xFFFFFFFF)
+    if len(out) >= 92:   # release-trigger attack, body 0x0C (legacy 88)
+        struct.pack_into('<i', out, 88, group.ReleaseTriggerAttackTime)
     return bytes(out)
 
 

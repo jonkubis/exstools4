@@ -30,36 +30,53 @@ def get_sample_info(pathname):
             main_chunk_size = struct.unpack("<I",infile.read(4))[0] #should be filesize - 8
             fourdigitcode = infile.read(4)
 
-            chunk_id, chunk_size = None, 0
-            while chunk_id != b'fmt ': #seek 'til we find the fmt chunk
-                infile.seek(chunk_size, os.SEEK_CUR)
-                chunk_id, chunk_size = struct.unpack("<4sI", infile.read(8))
+            # Walk the chunks once.  The original code seeked by the full size
+            # of a chunk whose body it had already consumed, which skips into
+            # the audio data and fails on ordinary fmt/data WAVs.
+            fmt_values = None
+            data_offset = None
+            data_size = 0
+            while True:
+                header = infile.read(8)
+                if len(header) < 8:
+                    break
+                chunk_id, chunk_size = struct.unpack("<4sI", header)
+                if chunk_id == b'fmt ':
+                    body = infile.read(chunk_size)
+                    if len(body) < 16:
+                        raise ValueError("short fmt chunk in " + pathname)
+                    fmt_values = list(struct.unpack("<HHIIHH", body[:16]))
+                    fmt_tag = fmt_values[0]
+                    # WAVE_FORMAT_EXTENSIBLE stores the real codec tag in the
+                    # first two bytes of the SubFormat GUID at body offset 24.
+                    if fmt_tag == 0xFFFE and len(body) >= 26:
+                        fmt_tag = struct.unpack("<H", body[24:26])[0]
+                    if chunk_size & 1:
+                        infile.seek(1, os.SEEK_CUR)
+                    fmt_values[0] = fmt_tag
+                elif chunk_id == b'data':
+                    data_offset = infile.tell()
+                    data_size = chunk_size
+                    infile.seek(chunk_size + (chunk_size & 1), os.SEEK_CUR)
+                else:
+                    infile.seek(chunk_size + (chunk_size & 1), os.SEEK_CUR)
+
+            if fmt_values is None or data_offset is None:
+                raise ValueError("no fmt/data chunk in " + pathname)
 
             #print (first_four,main_chunk_size)
 
-            data = infile.read(chunk_size)
-
-            fmt_chunk_struct_format = "<HHIIHH"
-            struct_size = struct.calcsize(fmt_chunk_struct_format)
-
-            values = list(struct.unpack(fmt_chunk_struct_format, data[:struct_size]))
-
-            frame_length = values[4] # divide the data chunk length by this to get the total number of samples later
+            frame_length = fmt_values[4] # block align; data bytes / block align = frames
 
             sample.fileType = b'EVAW'
             sample.fileSize = f_size
-            sample.isCompressed = values[0] != 1
-            sample.channels     = values[1]
-            sample.sampleRate         = values[2]
-            sample.bitdepth     = values[5]
+            sample.isCompressed = fmt_values[0] != 1
+            sample.channels     = fmt_values[1]
+            sample.sampleRate         = fmt_values[2]
+            sample.bitdepth     = fmt_values[5]
 
-            chunk_size = 0
-            while chunk_id != b'data':
-                infile.seek(chunk_size, os.SEEK_CUR)
-                chunk_id, chunk_size = struct.unpack("<4sI", infile.read(8))
-
-            sample.dataOffset = infile.tell()
-            sample.frameCount = chunk_size // frame_length # length in samples of the audio file
+            sample.dataOffset = data_offset
+            sample.frameCount = data_size // frame_length # length in samples of the audio file
 
         elif first_four == b'caff':
             caf_file_version, caf_file_flags = struct.unpack(">HH", infile.read(4))

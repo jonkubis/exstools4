@@ -70,11 +70,11 @@ def export_to_exs24(instrument_name, output_dir, zone_specs, param_overrides=Non
         "vel_low":  1, "vel_high": 127,           # 1..127; layer by giving zones disjoint ranges
         "tune":     0.0,          # semitones as a float; the fractional part becomes cents
         "gain_db":  0.0,          # zone volume in dB (~ -96..+12)
-        "pan":      0,            # -50..+50
+        "pan":      0,            # -100..+100 (balance; +-100 = hard left/right)
         "start":    0,            # play-start frame (0 = sample beginning)
         "end":      None,         # play-end frame; None = whole sample (= length)
         "loop":     None,         # None, or (loop_start_frame, loop_end_frame)
-        "loop_xfade": 0,          # crossfade in frames (optional)
+        "loop_xfade": 0,          # crossfade in MILLISECONDS (optional; NOT frames)
         "reverse":  False, "oneshot": False, "pitch_track": True,
       }
     """
@@ -196,11 +196,11 @@ One `EXSZone` per sample-region. The fields that matter for export:
 | `StartFrame` / `EndFrame` | frames | playback window | **both default `None` — must set ints** |
 | `SustainLoop` | bool | loop on | |
 | `SustainLoopStart` / `SustainLoopEnd` | frames | loop points within the sample | `SustainLoopEnd` also defaults `None` — **always set it** (use `EndFrame` when not looping) |
-| `SustainLoopXFade` | frames | loop crossfade | optional |
+| `SustainLoopXFade` | **milliseconds** | loop crossfade — **ms, even though loop start/end above are frames** (mixed units); Logic stores e.g. `100` for a 0.1 s crossfade. Passing frames makes Logic over-read and clamp the crossfade to the whole loop. | optional |
 | `Tune` | semitones (signed) | pitch | split from a float tune |
 | `TuneFine` | cents (signed, ~-50..50) | pitch | `cents = round(100*(tune - round(tune)))` |
 | `Volume` | dB (signed, ~-96..+12) | zone gain | |
-| `pan` | -50..+50 | | |
+| `pan` | -100..+100 | balance: +-100 = hard left/right | +-50 is only half way: the far side stays 6 dB down |
 | `reverse` / `OneShot` / `Pitched` / `mute` | bool | play flags | set booleans, **not** a raw options byte |
 | `group` | int | group index, or `-1` for none | default -1 |
 | `output` | int | output routing | leave 0 |
@@ -470,7 +470,7 @@ EWI XML attribute names are shown; the conversions generalize.
 | `Transpose` (semitones) | `PARAM_TRANSPOSE` | direct |
 | `Tune` | `PARAM_COARSE_TUNE` / `_FINE_TUNE` | **EWI tune is centered at 1.0** (1.0 = none); offset = `Tune - 1.0`, split semitone/cents. Verify the unit on a detuned preset |
 | `Volume` (linear 0-1) | `PARAM_MASTER_VOLUME` or bake into zones | **dB = `20*log10(vol)`** (vol>0): 1.0→0 dB, 0.5→-6 dB, 0.251→-12 dB |
-| `Pan` (-1..1) | `PARAM_MASTER_PAN` / per-zone `pan` | `pan*50` for the -50..50 zone field |
+| `Pan` (-1..1) | `PARAM_MASTER_PAN` / per-zone `pan` | `pan*1000` for `PARAM_MASTER_PAN` (-1000..1000); `pan*100` for the -100..100 zone field |
 | `VelocitySens` | `PARAM_ENV1_VEL_SENS` | 0 = none; more negative = more vel→volume |
 
 ### Region → zone
@@ -482,7 +482,7 @@ EWI XML attribute names are shown; the conversions generalize.
 | `VelocityLow` / `VelocityHigh` | `LowestVelocity` / `HighestVelocity` | direct; set `velrangeenable=True` |
 | `Start` / `End` | `StartFrame` / `EndFrame` | frames (direct) |
 | `Volume` (0-1) | `Volume` | dB = `20*log10(vol)` |
-| `Pan` (-1..1) | `pan` | `pan*50` |
+| `Pan` (-1..1) | `pan` | `pan*100` |
 | `Tune` (centered 1.0) | `Tune` + `TuneFine` | offset `Tune-1.0` → semitone/cents split |
 | `VelocityFadeLow/High` | group `VelocityXFade` | EXS velocity xfade is **group-level**, not per-zone |
 | `KeyFadeLow/High` | group `NoteXFade` | likewise group-level |
@@ -499,7 +499,7 @@ library): `Reverse` → zone `reverse`, `Tracking` (key tracking) → zone `Pitc
 | `LoopStart` | `SustainLoopStart` | frames |
 | `LoopLenght`(sic)/`LoopLength`/`LoopEnd` | `SustainLoopEnd` | `loopstart + length` (or `LoopEnd`) |
 | length > 0 | `SustainLoop` | True for a usable loop |
-| `xFadeTime` | `SustainLoopXFade` | frames |
+| `xFadeTime` | `SustainLoopXFade` | **milliseconds** (Logic stores ms, e.g. 100 for a 0.1 s crossfade — NOT frames) |
 | `Tune` (centered 1.0) | `SustainLoopDeTune` | `(Tune-1.0)` → cents |
 | `Mode` 1=until_release / 2=until_end | `LoopDisableOnRelease` / normal | mode 1 ≈ sustain loop; confirm in Logic |
 | `Alter` (alternating) | `SustainLoopMode` | alternating / bidirectional |
@@ -559,7 +559,7 @@ Arrange the dynamic layers as adjacent velocity zones (e.g. MP = vel 1-63, MF = 
 
 ```python
 g.VelocityXFade     = 40    # XFade width (0 = hard switch)
-g.VelocityXFadeType = 1     # XFade type (0 = off; nonzero enables)
+g.VelocityXFadeType = 1     # XFade curve: 0 = dB, 1 = linear gain, 2 = equal power (no fade: fixedsampleselect=True)
 ```
 
 **Evidence (corrected 2026-06):** the Sample-Select destination

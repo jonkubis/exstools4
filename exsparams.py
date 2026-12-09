@@ -104,7 +104,9 @@ PARAM_ENV2_HOLD                 = 0x58  # RE: 0x58 = "Env 2 Hold" (was 0x38 -- s
 PARAM_ENV2_DECAY                = 0x4e
 PARAM_ENV2_SUSTAIN              = 0x4f
 PARAM_ENV2_RELEASE              = 0x50
-PARAM_ENV2_TIME_CURVE           = 0x5b # NOTE: legacy id; AutoSampler writes amp-env(ENV1) attackShape here -- env# unconfirmed
+PARAM_ENV2_TIME_CURVE           = 0x5b # MISLABEL kept for old callers = PARAM_ATTACK_CURVE_ALL_ENV (below): engine "Attack Curve All Env",
+                                       # added to EVERY envelope's own attack curve (Env 1 and Env 2..5) -- so the AutoSampler amp
+                                       # attackShape written here shapes all envelopes
 
 PARAM_ENV1_TYPE                 = 0x16b # 0=AD, 1=AR, 2=ADSR, 3=AHDSR, 4=DADSR, 5=DAHDSR
 PARAM_ENV1_VEL_SENS             = 0x5a
@@ -152,6 +154,11 @@ MOD_SLOT_ABSENT        = -1234567  # 0xFFED2979 sentinel: param/slot not present
 # every destination code in the 2,236-file factory corpus. Grouped LFO/Env targets are
 # indexed ascending (LFO1..4 / Env1..5; Env1 = Amp); singular + Env2 targets are
 # corpus-confirmed.
+# EXCEPTION: the Env 1 / Env 2 Attack, Decay, Release, Delay and Hold codes keep EXS24's
+# order, where Env 1 was the FILTER envelope and Env 2 the amp one: 20/21/22/32/49 drive
+# "Env 2 Attack/Decay/Release/Delay/Hold" and 24/25/26/33/50 drive "Env 1 (Amp) ...".
+# Labelled that way below since 2026-12-09 (they were swapped). Atk Curve 63/64 and
+# Time 66/67 ARE Env 1/Env 2.
 MOD_DESTINATIONS = {
     -1: "(none / off)", 0: "(none)", 2: "Sample Select", 4: "Sample Start Later", 5: "Glide Time",
     6: "Pitch", 7: "Filter 1 Drive", 8: "Filter 1 Cutoff", 9: "Filter 1 Resonance",
@@ -159,11 +166,11 @@ MOD_DESTINATIONS = {
     15: "LFO 1 Fade", 43: "LFO 2 Fade", 44: "LFO 3 Fade", 70: "LFO 4 Fade",
     16: "LFO 1 Rate", 17: "LFO 2 Rate", 18: "LFO 3 Rate", 71: "LFO 4 Rate",
     45: "LFO 1 Phase", 46: "LFO 2 Phase", 47: "LFO 3 Phase", 72: "LFO 4 Phase",
-    20: "Env 1 Attack", 24: "Env 2 Attack", 52: "Env 3 Attack", 75: "Env 4 Attack", 83: "Env 5 Attack",
-    21: "Env 1 Decay", 25: "Env 2 Decay", 54: "Env 3 Decay", 77: "Env 4 Decay", 85: "Env 5 Decay",
-    22: "Env 1 Release", 26: "Env 2 Release", 55: "Env 3 Release", 78: "Env 4 Release", 86: "Env 5 Release",
-    32: "Env 1 Delay", 33: "Env 2 Delay", 51: "Env 3 Delay", 74: "Env 4 Delay", 82: "Env 5 Delay",
-    49: "Env 1 Hold", 50: "Env 2 Hold", 53: "Env 3 Hold", 76: "Env 4 Hold", 84: "Env 5 Hold",
+    24: "Env 1 Attack", 20: "Env 2 Attack", 52: "Env 3 Attack", 75: "Env 4 Attack", 83: "Env 5 Attack",
+    25: "Env 1 Decay", 21: "Env 2 Decay", 54: "Env 3 Decay", 77: "Env 4 Decay", 85: "Env 5 Decay",
+    26: "Env 1 Release", 22: "Env 2 Release", 55: "Env 3 Release", 78: "Env 4 Release", 86: "Env 5 Release",
+    33: "Env 1 Delay", 32: "Env 2 Delay", 51: "Env 3 Delay", 74: "Env 4 Delay", 82: "Env 5 Delay",
+    50: "Env 1 Hold", 49: "Env 2 Hold", 53: "Env 3 Hold", 76: "Env 4 Hold", 84: "Env 5 Hold",
     63: "Env 1 Atk Curve", 64: "Env 2 Atk Curve", 65: "Env 3 Atk Curve", 79: "Env 4 Atk Curve", 87: "Env 5 Atk Curve",
     66: "Env 1 Time", 67: "Env 2 Time", 68: "Env 3 Time", 80: "Env 4 Time", 88: "Env 5 Time",
     23: "All Env Time Stages", 28: "Hold", 30: "Articulation ID", 34: "Bit Resolution",
