@@ -797,11 +797,16 @@ def parse_params(data,endian='<'):
     new_style_param_offset = (80+old_style_param_count*3) + 4
     if len(data) > new_style_param_offset:
         new_style_param_count  = struct.unpack(endian + 'I', data[new_style_param_offset-4:new_style_param_offset])[0]
-        # Some converted files store a corrupt/oversized count here; never read
-        # past the end of the block.
+        # Some converted files carry junk here: a count larger than the block can
+        # hold (e.g. 25856, or a float's bit pattern) over bytes that are not
+        # parameters at all. Across 48,550 files, pairs under such a count name a
+        # real parameter only 6% of the time (by coincidence) versus 100% under a
+        # valid count, and reading them lets junk override the real old-style
+        # values (one file read polyphony as 257). So an impossible count means:
+        # no new-style parameters.
         max_pairs = (len(data) - new_style_param_offset) // 4
         if new_style_param_count > max_pairs:
-            new_style_param_count = max_pairs
+            new_style_param_count = 0
         new_style_param_IDs_and_data = struct.unpack(f'{endian}{new_style_param_count*2}h', data[new_style_param_offset: new_style_param_offset+new_style_param_count * 4])
 
         new_params = dict(zip(new_style_param_IDs_and_data[::2], new_style_param_IDs_and_data[1::2]))
@@ -816,6 +821,15 @@ def parse_params(data,endian='<'):
     #         keyname = hex(k)
 
     return params
+
+
+def _check_param(k, v):
+    """Reject a parameter the chunk cannot hold, with a clear message (ids are
+    1..32767 -- old-style slots take ids below 255 -- and values are 16-bit)."""
+    if not 0 < k <= 0x7FFF:
+        raise ValueError(f"parameter id {k} cannot be stored in an EXS param chunk (ids are 1..32767)")
+    if not -0x8000 <= v <= 0x7FFF:
+        raise ValueError(f"parameter {k} = {v} does not fit the param chunk's 16-bit value")
 
 
 def export_params(params):
@@ -846,6 +860,7 @@ def export_params(params):
             continue
 
         if k not in exsparams.mandatory_parameter_ids and v == 0: continue  # skip optional parameters that == 0
+        _check_param(k, v)
 
         if k < 255 and len(old_school_param_keys) < 100: # old school parameters
             old_school_param_keys.append(k)
@@ -861,6 +876,7 @@ def export_params(params):
     for k, v in params.items():
         if k == 0 or v == 0 or k in exsparams.parameter_order or k in _emitted:
             continue
+        _check_param(k, v)
         if k < 255 and len(old_school_param_keys) < 100:
             old_school_param_keys.append(k)
             old_school_param_values.append(v)
