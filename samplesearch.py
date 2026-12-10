@@ -127,12 +127,29 @@ def get_sample_info(pathname):
             main_chunk_size = struct.unpack(">I", infile.read(4))[0]  # should be filesize - 8
             fourdigitcode = infile.read(4)
 
-            chunk_id, chunk_size = None, 0
-            while chunk_id != b'COMM': #seek 'til we find the COMM chunk, the AIFF equivalent of the RIFF WAVE 'fmt ' chunk
-                infile.seek(chunk_size, os.SEEK_CUR)
-                chunk_id, chunk_size = struct.unpack(">4sI", infile.read(8))
+            # Walk the chunks once.  The original code skipped by a chunk's full size
+            # after consuming part of it, ignored the pad byte after odd-sized chunks,
+            # and assumed COMM comes before SSND, so it ran off the end of many files.
+            data = None
+            ssnd_offset = None
+            while True:
+                header = infile.read(8)
+                if len(header) < 8:
+                    break
+                chunk_id, chunk_size = struct.unpack(">4sI", header)
+                if chunk_id == b'COMM':
+                    data = infile.read(chunk_size)
+                    if chunk_size & 1:
+                        infile.seek(1, os.SEEK_CUR)
+                elif chunk_id == b'SSND':
+                    sample_start_offset, sample_block_size = struct.unpack(">II", infile.read(8))
+                    ssnd_offset = infile.tell() + sample_start_offset
+                    infile.seek(chunk_size - 8 + (chunk_size & 1), os.SEEK_CUR)
+                else:
+                    infile.seek(chunk_size + (chunk_size & 1), os.SEEK_CUR)
 
-            data = infile.read(chunk_size)
+            if data is None or len(data) < 18 or ssnd_offset is None:
+                raise ValueError("no COMM/SSND chunk in " + pathname)
 
             COMM_chunk_struct_format = ">HIHhLL"
             struct_size = struct.calcsize(COMM_chunk_struct_format)
@@ -153,23 +170,13 @@ def get_sample_info(pathname):
             sample.channels     = values[0]
             sample.sampleRate         = int(sample_rate)
             sample.bitdepth     = values[2]
-            frame_length = (sample.bitdepth // 8) * sample.channels
-
-            chunk_size = 0
-
-            while chunk_id != b'SSND':
-                infile.seek(chunk_size, os.SEEK_CUR)
-                chunk_id, chunk_size = struct.unpack(">4sI", infile.read(8))
-
-            # infile.seek(chunk_size, os.SEEK_CUR)
-            sample_start_offset, sample_block_size = struct.unpack(">II", infile.read(8))
-
-            sample.dataOffset = infile.tell()
-            sample.frameCount = chunk_size // frame_length # length in samples of the audio file
+            sample.dataOffset = ssnd_offset
+            # COMM's numSampleFrames is the length (and what Logic records); the SSND
+            # chunk size also counts its 8-byte offset/blockSize header.
+            sample.frameCount = values[1]
 
         else:
-            print ("UNSUPPORTED SAMPLE FORMAT:",first_four,"-- ABORTING!")
-            quit()
+            raise ValueError(f"unsupported sample format {first_four!r} in {pathname}")
 
     return sample
 
